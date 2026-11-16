@@ -1,0 +1,96 @@
+import std::{panic, optional, io, vector, string, span, functional, array} as std;
+import std::net::{tcp, address} as std::net;
+
+import shared::protocol as shared;
+
+import ecdhe as _;
+
+// TCP Server
+//
+// launching with --server launches the process as the server
+// launching with --client launches the process as a client
+//
+// on client launch do TLS ECDHE handshake with server
+// server periodically pings client to ensure it is still connected
+// client can send (to_user, message) encrypted messages
+// 
+// server needs:
+// 
+// mapping of user name to UID
+// unique UID generator
+// persistent chat storage
+//
+
+struct client_connection : @nodrop {
+	std::net::tcp_connection connection;
+};
+
+void drop_client_connection(client_connection self) {
+	@unpack(move self) {
+		connection: connection
+	};
+
+	move connection |> std::net::tcp_connection::drop();
+}
+
+auto main(usize argc, const char *argv[]) -> i32 {
+	auto arguments = std::vector::new(std::span(const u8));
+	defer move arguments |> std::vector::drop();
+
+	for (usize i = 1; i < argc; i++) {
+		arguments |> std::vector::push(std::str::as_const_bytes((const _str&) argv[i]));
+	}
+
+	std::println("Launching server");
+
+	const auto address = std::net::endpoint::ipv4("0.0.0.0", 5174)
+		|> std::opt::expect("Failed to create address")!;
+
+	auto server = std::net::tcp_server::new()
+		|> std::opt::expect("Failed to create server")!;
+	server
+		|> std::net::tcp_server::bind(move address)
+		|> std::opt::expect("Failed to bind TCP server")!;
+	defer move server |> std::net::tcp_server::drop();
+	
+	auto clients = std::vector::new(client_connection);
+	defer move clients |> std::vector::drop_with(drop_client_connection);
+
+	while (true) {
+		match (server |> std::net::tcp_server::accept()) {
+			some(auto connection) => {
+				clients |> std::vector::push((client_connection) { .connection = move connection });
+				std::println("Client connected");
+			},
+			none() => {}
+		}
+
+		std::array(u8, 1024) buffer;
+
+		for (usize i = 0; i < clients |> std::vector::length(); i++) {
+			auto client = clients |> std::vector::at(i);
+
+			if (std::net::tcp_connection::read(client.connection, buffer |> std::array::as_span()) is some(auto sub_buffer)) {
+				std::printf("Received message (len: %d): ", sub_buffer |> std::span::length());
+
+				sub_buffer 
+					|> std::span::reinterpret(.U = char)
+					|> std::print_span();
+
+				std::println("");
+		
+				auto command = shared::client_message::try_deserialize(sub_buffer)
+					|> std::opt::unwrap_or(emit .{ continue; })!;
+				defer @leak(command);
+
+				match (command) {
+					ListUsers() => {
+						std::println("TODO: Implement listing users");
+					},
+				}
+			}
+		}
+	}
+
+	return 0;
+}

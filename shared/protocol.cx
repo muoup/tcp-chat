@@ -1,0 +1,40 @@
+import std::{vector, string, span, optional, io} as std;
+
+public:
+
+enum union client_message : @nodrop {
+	ListUsers :: void,
+};
+
+enum union server_message : @nodrop {
+	UserList :: std::vector(i64)
+};
+
+auto client_message::serialize(client_message& message) -> std::vector(u8) {
+	return match (message) {
+		ListUsers() => {
+			return std::str::as_const_bytes("CLIENT_MESSAGEUSRLIST")
+				|> std::vector::from_span();
+		}	
+	};
+}
+
+auto client_message::try_deserialize(std::span(u8) bytes) -> std::opt(client_message) {
+	const usize magic_length = sizeof("CLIENT_MESSAGE") - 1;
+	
+	const auto magic_span = std::str::as_const_bytes("CLIENT_MESSAGE");
+	const auto magic_byte_span = std::span::subspan(bytes, 0, magic_length)
+		|> std::opt::try()!;
+
+	if (!std::span::equals(magic_byte_span, magic_span)) return _::none();
+
+	const auto content_span = std::span::subspan(bytes, magic_length, bytes |> std::span::length() - magic_length)
+		|> std::opt::try()!;
+
+	if (std::span::equals(content_span, std::str::as_const_bytes("USRLIST"))) {
+		return _::some(client_message::ListUsers());
+	} else {
+		std::print_span(std::span::reinterpret(.U = char, content_span));
+		return _::none();
+	}
+}

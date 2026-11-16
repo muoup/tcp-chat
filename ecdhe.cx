@@ -1,0 +1,59 @@
+// 
+// ECDHE Steps
+//
+// 1. Both parties decide: 
+// E :: `y^2 = x^3 + ax + b (mod P)` (eliptic curve)
+// G :: `(uint, uint)` (base point / generator of curve)
+//
+// 2. Each party determines
+// s :: uint (private scalar chosen per session)
+// S :: uint (key) = s * G
+//
+// where s * G is scalar multiplication, calculated via:
+// G * 2 = E(E'(G)) (mod P)
+// NG + G = E((E(NG) - E(G)) / (NG - G)) (mod P)
+//
+// 3. Each party passes S over insecure connection and receives the other's S'
+//
+// 4. Each party calculates the shared secret
+//
+// secret = s * S' = s * (s' * G) = s * s' * G
+//
+// Notes:
+//
+// E/G is generated ahead of time, see X25519 or secp256r1
+//
+// X25519:
+//
+// P = 2^255 - 19
+// E :: y^2 = x^3 + 486662 * x^2 + x
+// G_x = 9
+
+public:
+
+struct u256 {
+	u64 vals[4];
+};
+
+u64 u64::carry(u64 lhs, u64 rhs, u64 carry) {
+	return (lhs + rhs + carry) < lhs;
+}
+
+u256 u256::add(u256 lhs, u256 rhs) {
+	u256 val;
+
+	val.vals[0] = lhs.vals[0] + rhs.vals[0];
+	val.vals[1] = lhs.vals[1] + rhs.vals[1];
+	val.vals[2] = lhs.vals[2] + rhs.vals[2];
+	val.vals[3] = lhs.vals[3] + rhs.vals[3];
+	
+	u64 carry_0 = u64::carry(lhs.vals[0], rhs.vals[0], 0);
+	u64 carry_1 = u64::carry(lhs.vals[1], rhs.vals[1], carry_0);
+	u64 carry_2 = u64::carry(lhs.vals[2], rhs.vals[2], carry_1);
+
+	val.vals[1] += carry_0;
+	val.vals[2] += carry_1;
+	val.vals[3] += carry_2;
+
+	return val;
+}
