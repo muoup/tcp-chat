@@ -9,7 +9,7 @@ release:backend("llvm")
 release:optimize("O3")
 
 local client = target("client", "executable")
-client:match("client.cx")
+client:match("client.chl")
 
 local client = target("server", "executable")
-client:match("server.cx")
+client:match("server.chl")

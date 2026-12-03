@@ -1,0 +1,120 @@
+import std::{
+	panic, optional, result, functional, stream,
+	io::stdio,
+	net::{tcp, address},
+	collections::{vector, string, span, array},
+} as std;
+
+import shared::{encoding, protocol} as shared;
+
+import ecdhe as _;
+
+// TCP Server
+//
+// launching with --server launches the process as the server
+// launching with --client launches the process as a client
+//
+// on client launch do TLS ECDHE handshake with server
+// server periodically pings client to ensure it is still connected
+// client can send (to_user, message) encrypted messages
+// 
+// server needs:
+// 
+// mapping of user name to UID
+// unique UID generator
+// persistent chat storage
+//
+
+struct client_connection : @nodrop {
+	std::tcp_connection connection;
+	std::string username;
+};
+
+void client_connection::drop(client_connection self) {
+	@unpack(move self) {
+		connection: connection,
+		username: username
+	};
+
+	move connection |> std::tcp_connection::drop();
+	move username |> std::string::drop();
+}
+
+auto main(usize argc, const char *argv[]) -> i32 {
+	auto arguments = std::vector::new(std::span(const u8));
+	defer move arguments |> std::vector::drop();
+
+	for (usize i = 1; i < argc; i++) {
+		arguments |> std::vector::push(std::str::as_const_bytes((const _str&) argv[i]));
+	}
+
+	std::println("Launching server");
+
+	const auto address = std::endpoint::ipv4("0.0.0.0", 5174)
+		|> std::opt::expect("Failed to create address")!;
+
+	auto server = std::tcp_server::new()
+		|> std::result::expect("Failed to create server")!;
+	server
+		|> std::tcp_server::bind(move address)
+		|> std::result::expect("Failed to bind TCP server")!;
+	defer move server |> std::tcp_server::drop();
+	
+	auto clients = std::vector::new(client_connection);
+	defer move clients |> std::vector::drop_with(client_connection::drop);
+
+	while (true) {
+		match (server |> std::tcp_server::accept()) {
+			ok(auto connection) => .{
+				clients |> std::vector::push((client_connection) { .connection = move connection });
+				std::println("Client connected");
+			},
+			err(auto err) => ()
+		}
+
+		std::array(u8, 1024) buffer;
+
+		for (usize i = 0; i < clients |> std::vector::length(); i++) {
+			auto client = clients |> std::vector::at(i);
+
+			auto read_buffer = std::tcp_connection::read(client.connection, buffer |> std::array::as_span())
+				|> std::result::map(|auto value| => value |> std::span::reinterpret(.U = const u8))
+				|> std::result::unwrap_or(emit .{ continue; })!;
+
+			std::printf("Received message (len: %d): ", read_buffer |> std::span::length());
+			read_buffer |> std::print_span();
+			std::println("");
+
+			auto command = read_buffer
+				|> shared::payload::from_bytes(shared::client_message_shape, shared::client_message::try_deserialize)
+				|> std::opt::unwrap_or(emit .{ 
+					std::println("Received invalidly formatted message");
+					continue;
+				})!;
+			defer @leak(command);
+
+			match (command) {
+				ListUsers() => .{
+					auto list = std::vector::new(std::string);
+					emit clients
+						|> std::vector::as_stream()
+						|> std::stream::map(|^client_connection& user| => user.username)
+						|> std::stream::for_each(|^std::string& username| => list |> std::vector::push(username |> std::string::clone()));
+				
+					auto message = shared::server_message::UserList(move list);
+					auto as_bytes = move message
+						|> shared::payload::encode(shared::server_message_shape, shared::server_message::serialize, shared::server_message::drop);
+					defer move as_bytes |> std::vector::drop();
+					
+					client.connection |> std::tcp_connection::send(as_bytes |> std::vector::as_span() |> std::span::as_const())
+						|> std::result::unwrap_or(emit .{ std::printf("Failed to send to client"); });
+				},
+				SignIn(auto& name) => .{
+					std::todo("SignIn");	
+				},
+			}
+		}
+	}
+
+	return 0;
+}

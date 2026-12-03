@@ -1,0 +1,74 @@
+import std::{
+	optional, result, thread,
+	io::stdio, 
+	collections::{vector, string, span}
+} as std;
+import std::net::{address, tcp} as std::net;
+
+import shared::{encoding, protocol} as shared;
+
+// TCP Server
+//
+// on client launch do TLS ECDHE handshake with server
+// server periodically pings client to ensure it is still connected
+// client can send (to_user, message) encrypted messages
+// 
+// server needs:
+// 
+// mapping of user name to UID
+// unique UID generator
+// persistent chat storage
+//
+
+auto main(usize argc, const char *argv[]) -> i32 {
+	auto arguments = std::vector::new(std::span(const u8));
+	defer move arguments |> std::vector::drop();
+
+	for (usize i = 1; i < argc; i++) {
+		arguments 
+			|> std::vector::push(std::str::as_const_bytes((const _str&) argv[i]));
+	}
+
+	std::println("Launching client");
+	
+	auto address = std::net::endpoint::ipv4("0.0.0.0", 5174)
+		|> std::opt::expect("Failed to create address")!;
+	auto client_connection = std::net::tcp_connection::connect_to(address)
+		|> std::result::expect("Failed to connection to server")!;
+	defer move client_connection |> std::net::tcp_connection::drop();
+
+	auto thread = std::thread::spawn(emit listen())
+		|> std::opt::expect("Failed to start thread");
+	defer move thread |> std::thread::join();
+	
+	while (true) {
+		auto input = std::stdio::input();
+		defer move input |> std::string::drop();
+
+		if (std::str::equals(input |> std::string::as_str(), "list_users")) {
+			auto bytes = shared::client_message::ListUsers()
+				|> shared::payload::encode(shared::client_message_shape, shared::client_message::serialize, shared::client_message::drop);
+
+			client_connection
+				|> std::net::tcp_connection::send(
+					bytes 
+						|> std::vector::as_span() 
+						|> std::span::as_const()
+				);
+
+			move bytes |> std::vector::drop();
+		} else if (std::str::equals(input |> std::string::as_str(), "exit")) { 
+			break;
+		} else {
+			std::println("Unknown command");
+		}
+	}
+	
+	return 0;
+}
+
+void listen() {
+	while (true) {
+		std::println("Hello!");
+	}
+}

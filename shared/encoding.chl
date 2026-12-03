@@ -1,0 +1,108 @@
+import std::{
+	optional, panic,
+	collections::{vector, span, string}
+} as std;
+
+public:
+
+comptime type payload_shape = struct : @comptime {
+	_str& header;
+	type content_type;
+};
+
+comptime type payload_ser(payload_shape shape)
+	=> fn(^@type(shape.content_type)&) -> ^std::vector(u8);
+comptime type payload_deser(payload_shape shape)
+	=> fn(^std::span(const u8)) -> ^std::opt(shape.content_type);
+comptime type payload_drop(payload_shape shape)
+	=> fn(^@type(shape.content_type)) -> ^void;
+
+comptime type payload(payload_shape shape) 
+	=> @strong @type(shape.content_type);
+comptime payload_shape payload_shape::new(_str& header, type content_type) 
+	=> { .header = header, .content_type = content_type };
+
+auto payload::new(
+	comptime type C = _,
+	C content,
+	comptime payload_shape shape,
+) -> payload(shape)
+	where pre: (@type.equal(C, shape.content_type))
+	=> (payload(shape)) move content;
+
+void payload::drop_with(
+	payload(_: shape) self, 
+	comptime payload_drop(shape) drop_content,
+) {
+	move self
+		|> payload::into_content()
+		|> drop_content();
+}
+
+auto payload::encode(
+	comptime type C = _,
+	C content,
+	comptime payload_shape shape,
+	comptime payload_ser(shape) serializer,
+	comptime payload_drop(shape) drop_content,
+) -> std::vector(u8)
+	where pre: (@type.equal(C, shape.content_type))
+{
+	auto payload = move content |> payload::new(shape);
+	defer move payload |> payload::drop_with(drop_content);
+
+	return payload |> payload::into_bytes(serializer);
+}
+
+auto payload::decode(
+	std::span(const u8) bytes,
+	comptime payload_shape shape,
+	comptime payload_deser(shape) deserializer
+) -> @type(shape.content_type)
+	=> bytes
+		|> payload::from_bytes(shape, deserializer)
+		|> payload::into_content();
+
+auto payload::from_bytes(
+	const std::span(const u8) bytes, 
+	comptime payload_shape shape,
+	comptime payload_deser(shape) deserializer,
+) -> std::opt(payload(shape)) {
+	const auto expected_header = std::str::as_bytes(shape.header);
+
+	const auto header_length = expected_header |> std::span::length();
+	auto header_bytes = bytes 
+		|> std::span::subspan(0, header_length)
+		|> std::opt::try()!;
+
+	if (!std::span::equals(header_bytes, expected_header)) return _::none();
+
+	const auto bytes_length = bytes |> std::span::length();
+	auto content_bytes = bytes 
+		|> std::span::subspan(header_length, bytes_length - header_length)
+		|> std::opt::try()!;
+
+	return deserializer(emit content_bytes)
+		|> std::opt::map(|auto val| => (payload(shape)) val);
+}
+
+auto payload::into_bytes(
+	payload(_: shape)& payload, 
+	comptime payload_ser(shape) serializer,
+) -> std::vector(u8) {
+	auto content_bytes = serializer(emit payload |> payload::content());
+	defer move content_bytes |> std::vector::drop();
+
+	std::string concat = std::string::new();
+	concat |> std::string::append_bytes(shape.header |> std::str::as_const_bytes());
+	concat |> std::string::append_bytes(content_bytes |> std::vector::as_span() |> std::span::as_const());
+	return move concat |> std::string::into_bytes();
+}
+
+comptime auto payload::header(payload(_, shape)& self) -> _str& 
+	=> std::str::as_bytes(shape.header);
+
+auto payload::content(payload(_: shape)& self) -> @type(shape.content_type)&
+	=> *(@type(shape.content_type)*) &self;
+auto payload::into_content(payload(_: shape) self) -> @type(shape.content_type)
+	=> (@type(shape.content_type)) move self;

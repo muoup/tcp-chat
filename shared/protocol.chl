@@ -1,0 +1,155 @@
+import std::{
+	optional, result, panic, 
+	io::stdio,
+	collections::{vector, string, span}, 
+} as std;
+import shared::encoding as shared;
+
+#define CLIENT_MAGIC			"CLIENT"
+#define SERVER_MAGIC			"SERVER"
+
+#define C_LISTUSER_PREFIX		"LU"
+#define C_SIGNIN_PREFIX			"SU"
+
+#define S_USERLIST_PREFIX		"UL"
+#define S_AUTHSIGNIN_PREFIX		"AS"
+
+public:
+
+enum union client_message : @nodrop {
+	ListUsers,
+	SignIn		:: std::string,
+};
+
+enum union server_message : @nodrop {
+	UserList	:: std::vector(std::string),
+	AuthSignIn	:: std::result(std::string, std::string)
+};
+
+comptime shared::payload_shape client_message_shape = shared::payload_shape::new(CLIENT_MAGIC, client_message);
+comptime shared::payload_shape server_message_shape = shared::payload_shape::new(SERVER_MAGIC, server_message);
+
+void client_message::drop(client_message message) {
+	match (move message) {
+		ListUsers() => (),
+		SignIn(auto name) => move name |> std::string::drop(),
+	}
+}
+
+auto client_message::serialize(client_message& message) -> std::vector(u8) {
+	return match (message) {
+		ListUsers() => .{
+			return std::string::from_str(C_LISTUSER_PREFIX)
+				|> std::string::into_bytes();
+		},
+
+		SignIn(auto& name) => .{
+			auto str = std::string::new();
+			str |> std::string::append_str(C_SIGNIN_PREFIX);
+			str |> std::string::append_str(name |> std::string::as_str());
+			return move str |> std::string::into_bytes();
+		},
+	};
+}
+
+auto client_message::try_deserialize(std::span(const u8) bytes) -> std::opt(client_message) {
+	if (std::span::equals(bytes, std::str::as_const_bytes(C_LISTUSER_PREFIX))) {
+		return _::some(client_message::ListUsers());
+	} else if (std::span::starts_with(bytes, std::str::as_const_bytes(C_SIGNIN_PREFIX))) {
+		const auto header_length = std::str::length(C_SIGNIN_PREFIX);
+		auto content_span = bytes 
+			|> std::span::subspan(header_length, bytes |> std::span::length() - header_length)
+			|> std::opt::expect("Bad subspan math");
+		return _::some(client_message::SignIn(content_span |> std::string::from_bytes()));
+	} else {
+		std::print("Unknown client message: ");
+		std::print_span(bytes);
+		std::println("");
+		return _::none();
+	}
+}
+
+auto server_message::serialize(server_message& message) -> std::vector(u8) {
+	return match (message) {
+		UserList(auto& users) => .{
+			auto result = std::string::new();
+			result |> std::string::append_str(S_AUTHSIGNIN_PREFIX);
+		
+			std::vector::for_each(emit users) <| |^std::string& user| => .{
+				result |> std::string::append_byte(',');
+				result |> std::string::append_bytes(user |> std::string::as_const_bytes());
+			};
+
+			return move result |> std::string::into_bytes();
+		},
+
+		AuthSignIn(auto& name) => .{
+			auto ser = std::string::new();
+			
+			match (name) {
+				ok(auto& name) => .{
+					ser |> std::string::append_byte('0');
+					ser |> std::string::append_bytes(name |> std::string::as_const_bytes());
+				},
+
+				err(auto& err) => .{
+					ser |> std::string::append_byte('1');
+					ser |> std::string::append_bytes(err |> std::string::as_const_bytes());
+				},
+			}
+
+			return move ser |> std::string::into_bytes();
+		},
+	};
+}
+
+auto server_message::try_deserialize(std::span(const u8) bytes) -> std::opt(server_message) {
+	auto contents = std::span::subspan(bytes, 2, bytes |> std::span::length() - 2)
+		|> std::opt::try()!;
+
+	if (std::span::equals(bytes, std::str::as_const_bytes(S_USERLIST_PREFIX))) {
+		auto users = std::vector::new(std::string);
+
+		usize pointer = 0;
+		while (contents |> std::span::at(pointer) == ',') {
+			auto string = std::string::new();
+
+			while (true) {
+				auto c = contents |> std::span::at(++pointer);
+				if (c == ',' || c == '\0') break;
+			
+				string |> std::string::append_byte(c);
+			}
+
+			users |> std::vector::push(move string);
+		}
+
+		return _::some(server_message::UserList(move users));
+	} else if (std::span::starts_with(bytes, std::str::as_const_bytes(C_SIGNIN_PREFIX))) {
+		auto result_byte = contents
+			|> std::span::get(0)
+			|> std::opt::try()!;
+		auto content = contents 
+			|> std::span::subspan(1, contents |> std::span::length() - 1)
+			|> std::opt::try()!;
+
+		if (result_byte == 0)
+			return _::some(server_message::AuthSignIn(content |> std::string::from_bytes() |> _::ok()));
+		else if (result_byte == 1)
+			return _::some(server_message::AuthSignIn(content |> std::string::from_bytes() |> _::err()));
+
+		return _::none();
+	} else {
+		std::print("Unknown client message: ");
+		std::print_span(bytes);
+		std::println("");
+		return _::none();
+	}
+}
+
+void server_message::drop(server_message message) {
+	match (move message) {
+		UserList(auto list) => move list |> std::vector::drop_with(std::string::drop),
+		AuthSignIn(auto result) => move result |> std::result::drop_with(std::string::drop, std::string::drop),
+	}
+}
