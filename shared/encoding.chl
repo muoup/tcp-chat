@@ -5,68 +5,59 @@ import std::{
 
 public:
 
-comptime type payload_shape = struct : @comptime {
-	_str& header;
-	type content_type;
+comptime type payload_shape(type content_type) = struct : @comptime {
+	str ref* header;
+	
+	payload_ser(content_type) serializer;
+	payload_deser(content_type) deserializer;
+	payload_drop(content_type) drop;
 };
 
-comptime type payload_ser(payload_shape shape)
-	=> fn(^@type(shape.content_type)&) -> ^std::vector(u8);
-comptime type payload_deser(payload_shape shape)
-	=> fn(^std::span(const u8)) -> ^std::opt(shape.content_type);
-comptime type payload_drop(payload_shape shape)
-	=> fn(^@type(shape.content_type)) -> ^void;
+comptime type payload_ser(type content_type)
+	=> fn(^content_type&) -> ^std::vector(u8);
+comptime type payload_deser(type content_type)
+	=> fn(^std::span(const u8)) -> ^std::opt(content_type);
+comptime type payload_drop(type content_type)
+	=> fn(^content_type) -> ^void;
 
-comptime type payload(payload_shape shape) 
-	=> @strong @type(shape.content_type);
-comptime payload_shape payload_shape::new(_str& header, type content_type) 
-	=> { .header = header, .content_type = content_type };
+comptime type payload(payload_shape(_: content_type) shape) 
+	=> @strong @type(content_type);
 
 auto payload::new(
-	comptime type C = _,
-	C content,
-	comptime payload_shape shape,
+	comptime type content_type = _,
+	content_type content,
+	comptime payload_shape(content_type) shape,
 ) -> payload(shape)
-	where pre: (@type.equal(C, shape.content_type))
-	=> (payload(shape)) move content;
+	=> (payload(shape)) (move content);
 
-void payload::drop_with(
-	payload(_: shape) self, 
-	comptime payload_drop(shape) drop_content,
-) {
-	move self
+void payload::drop(payload(_: shape) self)
+	=> move self
 		|> payload::into_content()
-		|> drop_content();
-}
+		|> shape.drop();
 
 auto payload::encode(
-	comptime type C = _,
-	C content,
-	comptime payload_shape shape,
-	comptime payload_ser(shape) serializer,
-	comptime payload_drop(shape) drop_content,
-) -> std::vector(u8)
-	where pre: (@type.equal(C, shape.content_type))
-{
-	auto payload = move content |> payload::new(shape);
-	defer move payload |> payload::drop_with(drop_content);
+	comptime type content_type = _,
+	content_type content,
+	comptime payload_shape(content_type) shape,
+) -> std::vector(u8) {
+	auto payload = payload::new(move content, shape);
+	defer move payload |> payload::drop();
 
-	return payload |> payload::into_bytes(serializer);
+	return payload |> payload::into_bytes();
 }
 
 auto payload::decode(
+	comptime type content_type = _,
 	std::span(const u8) bytes,
-	comptime payload_shape shape,
-	comptime payload_deser(shape) deserializer
-) -> @type(shape.content_type)
+	comptime payload_shape(content_type) shape
+) -> std::opt(content_type)
 	=> bytes
-		|> payload::from_bytes(shape, deserializer)
-		|> payload::into_content();
+		|> payload::from_bytes(shape)
+		|> std::opt::map(|auto decoded| => payload::into_content(decoded));
 
 auto payload::from_bytes(
 	const std::span(const u8) bytes, 
-	comptime payload_shape shape,
-	comptime payload_deser(shape) deserializer,
+	comptime payload_shape(_) shape,
 ) -> std::opt(payload(shape)) {
 	const auto expected_header = std::str::as_bytes(shape.header);
 
@@ -82,15 +73,12 @@ auto payload::from_bytes(
 		|> std::span::subspan(header_length, bytes_length - header_length)
 		|> std::opt::try()!;
 
-	return deserializer(emit content_bytes)
+	return shape.deserializer(emit content_bytes)
 		|> std::opt::map(|auto val| => (payload(shape)) val);
 }
 
-auto payload::into_bytes(
-	payload(_: shape)& payload, 
-	comptime payload_ser(shape) serializer,
-) -> std::vector(u8) {
-	auto content_bytes = serializer(emit payload |> payload::content());
+auto payload::into_bytes(payload(_: shape)& payload) -> std::vector(u8) {
+	auto content_bytes = shape.serializer(emit (payload |> payload::content()));
 	defer move content_bytes |> std::vector::drop();
 
 	std::string concat = std::string::new();
@@ -102,7 +90,7 @@ auto payload::into_bytes(
 comptime auto payload::header(payload(_, shape)& self) -> _str& 
 	=> std::str::as_bytes(shape.header);
 
-auto payload::content(payload(_: shape)& self) -> @type(shape.content_type)&
-	=> *(@type(shape.content_type)*) &self;
-auto payload::into_content(payload(_: shape) self) -> @type(shape.content_type)
-	=> (@type(shape.content_type)) move self;
+auto payload::content(comptime payload_shape(_: content_type) shape = _, payload(shape)& self) -> @type(content_type)&
+	=> *(@type(content_type) ref*) &self;
+auto payload::into_content(comptime payload_shape(_: content_type) shape = _, payload(shape) self) -> @type(content_type)
+	=> (@type(content_type)) move self;

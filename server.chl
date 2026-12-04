@@ -1,9 +1,9 @@
 import std::{
 	panic, optional, result, functional, stream,
 	io::stdio,
-	net::{tcp, address},
 	collections::{vector, string, span, array},
 } as std;
+import std::net::{tcp, address} as std::net;
 
 import shared::{encoding, protocol} as shared;
 
@@ -26,8 +26,8 @@ import ecdhe as _;
 //
 
 struct client_connection : @nodrop {
-	std::tcp_connection connection;
-	std::string username;
+	std::net::tcp_connection connection;
+	std::opt(std::string) username;
 };
 
 void client_connection::drop(client_connection self) {
@@ -36,8 +36,16 @@ void client_connection::drop(client_connection self) {
 		username: username
 	};
 
-	move connection |> std::tcp_connection::drop();
-	move username |> std::string::drop();
+	move connection |> std::net::tcp_connection::drop();
+	move username |> std::opt::drop_with(std::string::drop);
+}
+
+void client_connection::send(client_connection& client, shared::server_message message) {
+	auto as_bytes = move message
+		|> shared::payload::encode(shared::server_message_shape);
+	defer move as_bytes |> std::vector::drop();
+
+	client->connection |> std::net::tcp_connection::send(as_bytes |> std::vector::as_span() |> std::span::as_const());
 }
 
 auto main(usize argc, const char *argv[]) -> i32 {
@@ -45,28 +53,31 @@ auto main(usize argc, const char *argv[]) -> i32 {
 	defer move arguments |> std::vector::drop();
 
 	for (usize i = 1; i < argc; i++) {
-		arguments |> std::vector::push(std::str::as_const_bytes((const _str&) argv[i]));
+		arguments |> std::vector::push(std::str::as_const_bytes((const str ref*) argv[i]));
 	}
 
 	std::println("Launching server");
 
-	const auto address = std::endpoint::ipv4("0.0.0.0", 5174)
+	const auto address = std::net::endpoint::ipv4("0.0.0.0", 5174)
 		|> std::opt::expect("Failed to create address")!;
 
-	auto server = std::tcp_server::new()
+	auto server = std::net::tcp_server::new()
 		|> std::result::expect("Failed to create server")!;
 	server
-		|> std::tcp_server::bind(move address)
+		|> std::net::tcp_server::bind(move address)
 		|> std::result::expect("Failed to bind TCP server")!;
-	defer move server |> std::tcp_server::drop();
+	defer move server |> std::net::tcp_server::drop();
 	
 	auto clients = std::vector::new(client_connection);
 	defer move clients |> std::vector::drop_with(client_connection::drop);
 
 	while (true) {
-		match (server |> std::tcp_server::accept()) {
+		match (server |> std::net::tcp_server::accept()) {
 			ok(auto connection) => .{
-				clients |> std::vector::push((client_connection) { .connection = move connection });
+				clients |> std::vector::push((client_connection) { 
+					.connection = move connection, 
+					.username = _::none()
+				});
 				std::println("Client connected");
 			},
 			err(auto err) => ()
@@ -75,42 +86,56 @@ auto main(usize argc, const char *argv[]) -> i32 {
 		std::array(u8, 1024) buffer;
 
 		for (usize i = 0; i < clients |> std::vector::length(); i++) {
-			auto client = clients |> std::vector::at(i);
+			auto client = clients 
+				|> std::vector::at(i)
+				|> std::address_of();
 
-			auto read_buffer = std::tcp_connection::read(client.connection, buffer |> std::array::as_span())
+			auto read_buffer = std::net::tcp_connection::read(client->connection, buffer |> std::array::as_span())
 				|> std::result::map(|auto value| => value |> std::span::reinterpret(.U = const u8))
-				|> std::result::unwrap_or(emit .{ continue; })!;
+				|> std::result::unwrap_or(|auto err| => .{ continue; })!;
 
 			std::printf("Received message (len: %d): ", read_buffer |> std::span::length());
 			read_buffer |> std::print_span();
 			std::println("");
 
 			auto command = read_buffer
-				|> shared::payload::from_bytes(shared::client_message_shape, shared::client_message::try_deserialize)
+				|> shared::payload::from_bytes(shared::client_message_shape)
 				|> std::opt::unwrap_or(emit .{ 
 					std::println("Received invalidly formatted message");
 					continue;
 				})!;
-			defer @leak(command);
 
-			match (command) {
+			match (move command) {
 				ListUsers() => .{
 					auto list = std::vector::new(std::string);
+	
 					emit clients
 						|> std::vector::as_stream()
-						|> std::stream::map(|^client_connection& user| => user.username)
-						|> std::stream::for_each(|^std::string& username| => list |> std::vector::push(username |> std::string::clone()));
+						|> std::stream::filter_map(
+							|auto client| => client.username 
+								|> std::opt::as_ptr() 
+								|> std::opt::map(|auto str| => std::string::clone(*str))
+							)
+						|> std::stream::for_each(|auto username| => list |> std::vector::push(username |> std::string::clone()));
 				
-					auto message = shared::server_message::UserList(move list);
-					auto as_bytes = move message
-						|> shared::payload::encode(shared::server_message_shape, shared::server_message::serialize, shared::server_message::drop);
-					defer move as_bytes |> std::vector::drop();
-					
-					client.connection |> std::tcp_connection::send(as_bytes |> std::vector::as_span() |> std::span::as_const())
-						|> std::result::unwrap_or(emit .{ std::printf("Failed to send to client"); });
+					*client
+						|> client_connection::send(shared::server_message::UserList(move list));
 				},
-				SignIn(auto& name) => .{
-					std::todo("SignIn");	
+				SignIn(auto name) => .{
+					bool exists = emit clients
+						|> std::vector::as_stream()
+						|> std::stream::filter_map(|auto client| => client.username |> std::opt::as_ptr())
+						|> std::stream::any(|auto username| => std::string::equals(name, *username));
+
+					if (!exists) {
+						*client
+							|> client_connection::send(shared::server_message::AuthSignIn(_::ok(move name)));
+					} else {
+						*client
+							|> client_connection::send(shared::server_message::AuthSignIn(_::err("Name already taken!" |> std::string::from_str())));
+
+						move name |> std::string::drop();
+					}
 				},
 			}
 		}

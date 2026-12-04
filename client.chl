@@ -1,9 +1,9 @@
 import std::{
-	optional, result, thread,
-	io::stdio, 
-	collections::{vector, string, span}
+	optional, result, thread, panic,
+	io::stdio,
+	net::{address, tcp},
+	collections::{vector, string, span, array}
 } as std;
-import std::net::{address, tcp} as std::net;
 
 import shared::{encoding, protocol} as shared;
 
@@ -20,43 +20,56 @@ import shared::{encoding, protocol} as shared;
 // persistent chat storage
 //
 
+void send_to_server(std::tcp_connection& connection, shared::client_message message) {
+	auto bytes = shared::payload::encode(move message, shared::client_message_shape);
+
+	connection
+		|> std::tcp_connection::send(
+			bytes 
+				|> std::vector::as_span() 
+				|> std::span::as_const()
+		);
+
+	move bytes |> std::vector::drop();
+}
+
 auto main(usize argc, const char *argv[]) -> i32 {
 	auto arguments = std::vector::new(std::span(const u8));
 	defer move arguments |> std::vector::drop();
 
 	for (usize i = 1; i < argc; i++) {
 		arguments 
-			|> std::vector::push(std::str::as_const_bytes((const _str&) argv[i]));
+			|> std::vector::push(std::str::as_const_bytes((str const ref*) argv[i]));
 	}
 
 	std::println("Launching client");
 	
-	auto address = std::net::endpoint::ipv4("0.0.0.0", 5174)
+	auto address = std::endpoint::ipv4("0.0.0.0", 5174)
 		|> std::opt::expect("Failed to create address")!;
-	auto client_connection = std::net::tcp_connection::connect_to(address)
+	auto client_connection = std::tcp_connection::connect_to(address)
 		|> std::result::expect("Failed to connection to server")!;
-	defer move client_connection |> std::net::tcp_connection::drop();
+	defer move client_connection |> std::tcp_connection::drop();
 
-	auto thread = std::thread::spawn(emit listen())
+	auto thread = std::thread::spawn_with(listen, &client_connection)
 		|> std::opt::expect("Failed to start thread");
 	defer move thread |> std::thread::join();
-	
+
 	while (true) {
 		auto input = std::stdio::input();
 		defer move input |> std::string::drop();
 
 		if (std::str::equals(input |> std::string::as_str(), "list_users")) {
-			auto bytes = shared::client_message::ListUsers()
-				|> shared::payload::encode(shared::client_message_shape, shared::client_message::serialize, shared::client_message::drop);
+			send_to_server(client_connection, shared::client_message::ListUsers());
+		} else if (std::span::starts_with(input |> std::string::as_const_bytes(), std::str::as_const_bytes("sign_in"))) {
+			auto content = input
+				|> std::string::const_substring(8, input |> std::string::length() - 8)
+				|> std::opt::unwrap_or(emit .{
+					std::println("Expected: `sign_in [username]`");
+					continue;
+				})!
+				|> std::string::from_bytes();
 
-			client_connection
-				|> std::net::tcp_connection::send(
-					bytes 
-						|> std::vector::as_span() 
-						|> std::span::as_const()
-				);
-
-			move bytes |> std::vector::drop();
+			send_to_server(client_connection, shared::client_message::SignIn(move content));
 		} else if (std::str::equals(input |> std::string::as_str(), "exit")) { 
 			break;
 		} else {
@@ -67,8 +80,34 @@ auto main(usize argc, const char *argv[]) -> i32 {
 	return 0;
 }
 
-void listen() {
+void listen(std::tcp_connection ref* connection) {
+	auto buffer = std::array::new(u8, 1024);
+
 	while (true) {
-		std::println("Hello!");
+		auto read = *connection |> std::tcp_connection::read(buffer |> std::array::as_span())
+			|> std::result::unwrap_or(|auto err| => .{ continue; })!;
+
+		std::print("Received: ");
+		std::print_span(read |> std::span::as_const());
+		std::println("");
+
+		auto message = read
+			|> std::span::as_const()
+			|> shared::payload::decode(shared::server_message_shape) 
+			|> std::opt::unwrap_or(emit .{ continue; })!;
+		defer move message |> shared::server_message::drop();
+		
+		match (message) {
+			UserList(auto& list) => .{
+				std::printf("Users Online (%d):\n", list |> std::vector::length());
+				std::vector::for_each(emit list) <| |auto user| => .{
+					std::print(" - ");
+					std::print(user |> std::string::as_str());
+				};
+			},
+			AuthSignIn(auto& res) => .{
+				std::todo("AuthSignIn");
+			},
+		}
 	}
 }

@@ -1,5 +1,5 @@
 import std::{
-	optional, result, panic, 
+	optional, result, panic, functional,
 	io::stdio,
 	collections::{vector, string, span}, 
 } as std;
@@ -26,8 +26,18 @@ enum union server_message : @nodrop {
 	AuthSignIn	:: std::result(std::string, std::string)
 };
 
-comptime shared::payload_shape client_message_shape = shared::payload_shape::new(CLIENT_MAGIC, client_message);
-comptime shared::payload_shape server_message_shape = shared::payload_shape::new(SERVER_MAGIC, server_message);
+comptime shared::payload_shape(client_message) client_message_shape = {
+	.header = CLIENT_MAGIC,
+	.serializer = client_message::serialize,
+	.deserializer = client_message::deserialize,
+	.drop = client_message::drop
+};
+comptime shared::payload_shape(server_message) server_message_shape = {
+	.header = SERVER_MAGIC,
+	.serializer = server_message::serialize,
+	.deserializer = server_message::deserialize,
+	.drop = server_message::drop
+};
 
 void client_message::drop(client_message message) {
 	match (move message) {
@@ -52,7 +62,7 @@ auto client_message::serialize(client_message& message) -> std::vector(u8) {
 	};
 }
 
-auto client_message::try_deserialize(std::span(const u8) bytes) -> std::opt(client_message) {
+auto client_message::deserialize(std::span(const u8) bytes) -> std::opt(client_message) {
 	if (std::span::equals(bytes, std::str::as_const_bytes(C_LISTUSER_PREFIX))) {
 		return _::some(client_message::ListUsers());
 	} else if (std::span::starts_with(bytes, std::str::as_const_bytes(C_SIGNIN_PREFIX))) {
@@ -73,7 +83,7 @@ auto server_message::serialize(server_message& message) -> std::vector(u8) {
 	return match (message) {
 		UserList(auto& users) => .{
 			auto result = std::string::new();
-			result |> std::string::append_str(S_AUTHSIGNIN_PREFIX);
+			result |> std::string::append_str(S_USERLIST_PREFIX);
 		
 			std::vector::for_each(emit users) <| |^std::string& user| => .{
 				result |> std::string::append_byte(',');
@@ -85,6 +95,7 @@ auto server_message::serialize(server_message& message) -> std::vector(u8) {
 
 		AuthSignIn(auto& name) => .{
 			auto ser = std::string::new();
+			ser |> std::string::append_str(S_AUTHSIGNIN_PREFIX);
 			
 			match (name) {
 				ok(auto& name) => .{
@@ -103,8 +114,8 @@ auto server_message::serialize(server_message& message) -> std::vector(u8) {
 	};
 }
 
-auto server_message::try_deserialize(std::span(const u8) bytes) -> std::opt(server_message) {
-	auto contents = std::span::subspan(bytes, 2, bytes |> std::span::length() - 2)
+auto server_message::deserialize(std::span(const u8) bytes) -> std::opt(server_message) {
+	std::span(const u8) contents = std::span::subspan(bytes, 2, bytes |> std::span::length() - 2)
 		|> std::opt::try()!;
 
 	if (std::span::equals(bytes, std::str::as_const_bytes(S_USERLIST_PREFIX))) {
@@ -115,7 +126,10 @@ auto server_message::try_deserialize(std::span(const u8) bytes) -> std::opt(serv
 			auto string = std::string::new();
 
 			while (true) {
-				auto c = contents |> std::span::at(++pointer);
+				auto c = contents 
+					|> std::span::at(++pointer)
+					|> std::copy();
+
 				if (c == ',' || c == '\0') break;
 			
 				string |> std::string::append_byte(c);
@@ -125,7 +139,7 @@ auto server_message::try_deserialize(std::span(const u8) bytes) -> std::opt(serv
 		}
 
 		return _::some(server_message::UserList(move users));
-	} else if (std::span::starts_with(bytes, std::str::as_const_bytes(C_SIGNIN_PREFIX))) {
+	} else if (std::span::starts_with(bytes, std::str::as_const_bytes(S_AUTHSIGNIN_PREFIX))) {
 		auto result_byte = contents
 			|> std::span::get(0)
 			|> std::opt::try()!;
@@ -133,9 +147,9 @@ auto server_message::try_deserialize(std::span(const u8) bytes) -> std::opt(serv
 			|> std::span::subspan(1, contents |> std::span::length() - 1)
 			|> std::opt::try()!;
 
-		if (result_byte == 0)
+		if (*result_byte == 0)
 			return _::some(server_message::AuthSignIn(content |> std::string::from_bytes() |> _::ok()));
-		else if (result_byte == 1)
+		else if (*result_byte == 1)
 			return _::some(server_message::AuthSignIn(content |> std::string::from_bytes() |> _::err()));
 
 		return _::none();
