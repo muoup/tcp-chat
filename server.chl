@@ -1,5 +1,6 @@
 import std::{
-	panic, optional, result, functional, stream,
+	panic, optional, result, functional, 
+    stream::pull,
 	io::stdio,
 	collections::{vector, string, span, array},
 } as std;
@@ -91,8 +92,8 @@ auto main(usize argc, const char *argv[]) -> i32 {
 				|> std::address_of();
 
 			auto read_buffer = std::net::tcp_connection::read(client->connection, buffer |> std::array::as_span())
-				|> std::result::map(|auto value| => value |> std::span::reinterpret(.U = const u8))
-				|> std::result::unwrap_or(|auto err| => .{ continue; })!;
+				|> std::result::map(|^auto value| => emit value |> std::span::reinterpret(.U = const u8))
+				|> std::result::unwrap_or(|^auto err| => emit .{ continue; })!;
 
 			std::printf("Received message (len: %d): ", read_buffer |> std::span::length());
 			read_buffer |> std::print_span();
@@ -110,13 +111,14 @@ auto main(usize argc, const char *argv[]) -> i32 {
 					auto list = std::vector::new(std::string);
 	
 					emit clients
-						|> std::vector::as_stream()
-						|> std::stream::filter_map(
-							|auto client| => client.username 
+						|> std::vector::pull_stream()
+						|> std::pull_stream::filter_map(
+							|^auto& client| => emit client.username 
 								|> std::opt::as_ptr() 
-								|> std::opt::map(|auto str| => std::string::clone(*str))
+								|> std::opt::map(|^auto str| => emit std::string::clone(*str))
 							)
-						|> std::stream::for_each(|auto username| => list |> std::vector::push(username |> std::string::clone()));
+						|> std::pull_stream::for_each(|^auto username| => emit list 
+                            |> std::vector::push(username |> std::string::clone()));
 				
 					*client
 						|> client_connection::send(shared::server_message::UserList(move list));

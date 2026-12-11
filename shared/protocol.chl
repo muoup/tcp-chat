@@ -85,7 +85,7 @@ auto server_message::serialize(server_message& message) -> std::vector(u8) {
 			auto result = std::string::new();
 			result |> std::string::append_str(S_USERLIST_PREFIX);
 		
-			std::vector::for_each(emit users) <| |^std::string& user| => .{
+			std::vector::for_each(emit users) <| |^std::string& user| => emit .{
 				result |> std::string::append_byte(',');
 				result |> std::string::append_bytes(user |> std::string::as_const_bytes());
 			};

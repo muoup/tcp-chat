@@ -100,7 +100,7 @@ void listen(std::tcp_connection ref* connection) {
 		match (message) {
 			UserList(auto& list) => .{
 				std::printf("Users Online (%d):\n", list |> std::vector::length());
-				std::vector::for_each(emit list) <| |auto user| => .{
+				std::vector::for_each(emit list) <| |^auto& user| => emit .{
 					std::print(" - ");
 					std::print(user |> std::string::as_str());
 				};
